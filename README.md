@@ -36,7 +36,7 @@ flutter build apk --release
 ```
 
 The app uses the Firebase project in `android/app/google-services.json` and
-`lib/firebase_options.dart`. To use your own project, replace both
+`lib/app/data/services/firebase_options.dart`. To use your own project, replace both
 (`flutterfire configure`), turn on Email and Google sign-in, and publish the rules:
 
 ```sh

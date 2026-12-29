@@ -11,7 +11,6 @@ dependencies:
     sdk: flutter
 
   get: ^4.6.6
-  provider: ^6.1.1
   firebase_core: ^2.30.0
   firebase_auth: ^4.17.0
   cloud_firestore: ^4.15.0
@@ -36,7 +35,5 @@ dev_dependencies:
 flutter:
   uses-material-design: true
 
-  # Only the files the app really shows are listed, so unused artwork in
-  # assets/images does not end up in the APK.
   assets:
     - assets/images/logo.png

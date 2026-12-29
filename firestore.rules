@@ -1,0 +1,207 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+    function isUser(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+    function ownsExisting() {
+      return signedIn() && resource.data.userId == request.auth.uid;
+    }
+    function ownsNew() {
+      return signedIn() && request.resource.data.userId == request.auth.uid;
+    }
+
+    // Profiles
+    match /users/{uid} {
+      allow read: if isUser(uid);
+      allow create, update: if isUser(uid) && request.resource.data.uid == uid;
+      allow delete: if false;
+    }
+
+    // Captains. Everybody signed in can see who is online; only the captain
+    // writes their own entry, and never their own rating.
+    match /drivers/{uid} {
+      function rating(data) {
+        return data.get('rating', -1);
+      }
+      function validCaptain() {
+        let d = request.resource.data;
+        return isUser(uid)
+          && d.keys().hasOnly(['name', 'vehicleType', 'vehicleName', 'plate',
+            'color', 'rating', 'isOnline', 'isBusy', 'latitude', 'longitude',
+            'updatedAt'])
+          && d.name is string && d.name.size() > 0 && d.name.size() <= 80
+          && d.vehicleType in ['Moto', 'Mini', 'Comfort', 'Executive']
+          && d.vehicleName is string && d.vehicleName.size() <= 40
+          && d.plate is string && d.plate.size() <= 12
+          && d.color is string && d.color.size() <= 20
+          && d.isOnline is bool
+          && d.updatedAt == request.time;
+      }
+      allow read: if signedIn();
+      allow create: if validCaptain() && rating(request.resource.data) == -1;
+      allow update: if validCaptain()
+        && rating(request.resource.data) == rating(resource.data);
+      allow delete: if false;
+    }
+
+    // Ride requests, shared live by the rider and the captain who took it.
+    match /bookings/{bookingId} {
+      function old() { return resource.data; }
+      function next() { return request.resource.data; }
+      function isRider() {
+        return signedIn() && old().userId == request.auth.uid;
+      }
+      function isCaptain() {
+        return signedIn() && old().get('driverId', '') == request.auth.uid;
+      }
+      function isRegisteredCaptain() {
+        return exists(/databases/$(database)/documents/drivers/$(request.auth.uid));
+      }
+      function onlyChanges(fields) {
+        return next().diff(old()).affectedKeys().hasOnly(fields);
+      }
+      function moves(from, to) {
+        return old().status in from && next().status == to;
+      }
+      function captainFields() {
+        return ['driverId', 'driverName', 'driverPhone', 'vehicle', 'plate',
+          'color', 'driverPoint', 'acceptedAt'];
+      }
+
+      // The first captain to accept gets the ride.
+      function accepts() {
+        return isRegisteredCaptain()
+          && old().userId != request.auth.uid
+          && old().get('preferredDriverId', null) in [null, request.auth.uid]
+          && moves(['searching'], 'captain_assigned')
+          && next().driverId == request.auth.uid
+          && next().driverName is string && next().driverName.size() <= 80
+          && onlyChanges(captainFields().concat(['status']));
+      }
+      function drives() {
+        return isCaptain()
+          && next().driverId == request.auth.uid
+          && onlyChanges(['status', 'arrivedAtPickupAt', 'startedAt', 'arrivedAt'])
+          && (moves(['captain_assigned'], 'captain_arrived')
+            || moves(['captain_arrived'], 'on_trip')
+            || moves(['on_trip'], 'arrived'));
+      }
+      function givesBack() {
+        return isCaptain()
+          && moves(['captain_assigned'], 'searching')
+          && !next().keys().hasAny(captainFields())
+          && onlyChanges(captainFields().concat(['status']));
+      }
+      // Cash or a transfer from the rider, from the pickup on.
+      function confirmsPayment() {
+        return isCaptain()
+          && old().status in ['captain_arrived', 'on_trip', 'arrived', 'completed']
+          && old().paymentMethod != 'wallet'
+          && !('paidToCaptainAt' in old())
+          && next().paidToCaptainAt == request.time
+          && onlyChanges(['paidToCaptainAt']);
+      }
+      // A wallet payment moves into the captain's wallet, once.
+      function receivesPayment() {
+        return isCaptain()
+          && old().status == 'completed'
+          && old().paymentStatus == 'paid'
+          && !('creditedAt' in old())
+          && next().creditedAt == request.time
+          && onlyChanges(['creditedAt']);
+      }
+      // The fare is fixed once a captain accepted it. Until then the rider
+      // can only raise it.
+      function fareIsFair() {
+        return next().fare == old().fare
+          || (old().status == 'searching' && next().status == 'searching'
+            && next().fare is number && next().fare > old().fare);
+      }
+      function riderUpdates() {
+        return isRider()
+          && onlyChanges(['status', 'riderPhone', 'preferredDriverId',
+            'cancelledAt', 'arrivedAt', 'completedAt', 'totalPaid', 'rating',
+            'paymentStatus', 'paymentMethod', 'fare'])
+          && fareIsFair()
+          && (next().paymentMethod == old().paymentMethod
+            || !('paidToCaptainAt' in old()))
+          && (next().status == old().status
+            || moves(['searching'], 'no_captain')
+            || moves(['searching', 'captain_assigned', 'captain_arrived'], 'cancelled')
+            || moves(['on_trip'], 'arrived')
+            || (moves(['arrived'], 'completed')
+              && next().totalPaid >= old().fare
+              && next().rating is int
+              && next().rating >= 1 && next().rating <= 5));
+      }
+
+      allow read: if isRider() || isCaptain()
+        || (signedIn() && old().status == 'searching' && isRegisteredCaptain());
+      allow create: if ownsNew()
+        && next().status == 'searching'
+        && next().fare is number && next().fare > 0
+        && next().pickupPoint is latlng
+        && next().dropoffPoint is latlng
+        && next().createdAt == request.time
+        && !next().keys().hasAny(['driverId', 'riderPhone', 'totalPaid', 'rating',
+          'paymentStatus', 'paidToCaptainAt', 'creditedAt']);
+      allow update: if accepts() || drives() || givesBack()
+        || confirmsPayment() || receivesPayment() || riderUpdates();
+      allow delete: if false;
+    }
+
+    // Finished rides are a permanent record.
+    match /rides/{rideId} {
+      allow read: if ownsExisting();
+      allow create: if ownsNew()
+        && request.resource.data.fare is number
+        && request.resource.data.fare > 0
+        && request.resource.data.rating is int
+        && request.resource.data.rating >= 1
+        && request.resource.data.rating <= 5;
+      allow update, delete: if false;
+    }
+
+    // NOTE: riders can still raise their own balance, because top-ups are
+    // written by the app. Before real money is used, move top-ups, ride
+    // payments and promo codes to a Cloud Function and make this read-only.
+    match /wallets/{uid} {
+      allow read: if isUser(uid);
+      allow create, update: if isUser(uid)
+        && ownsNew()
+        && request.resource.data.balance is number
+        && request.resource.data.balance >= 0;
+      allow delete: if false;
+    }
+
+    // Immutable, which is also what makes a promo code single-use: its
+    // transaction has a fixed id, so using it again would be an update.
+    match /transactions/{transactionId} {
+      allow read: if ownsExisting();
+      allow create: if ownsNew()
+        && request.resource.data.amount is number
+        && request.resource.data.amount > 0
+        && request.resource.data.type in ['credit', 'debit']
+        && request.resource.data.status in ['completed', 'pending', 'failed'];
+      allow update, delete: if false;
+    }
+
+    // Saved cards. Only a masked number with the last four digits is accepted.
+    match /cards/{cardId} {
+      allow read, delete: if ownsExisting();
+      allow create: if ownsNew()
+        && request.resource.data.number.matches('^[*]{4} [*]{4} [*]{4} [0-9]{4}$')
+        && request.resource.data.holder is string
+        && request.resource.data.expiry is string
+        && request.resource.data.type is string
+        && request.resource.data.isPrimary is bool;
+      allow update: if ownsExisting() && ownsNew()
+        && request.resource.data.number == resource.data.number;
+    }
+  }
+}

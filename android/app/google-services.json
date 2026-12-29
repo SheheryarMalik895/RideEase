@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "246643439112",
+    "firebase_url": "https://rideease-7fe7f-default-rtdb.asia-southeast1.firebasedatabase.app",
+    "project_id": "rideease-7fe7f",
+    "storage_bucket": "rideease-7fe7f.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:246643439112:android:dc4d7e543d3004ee5043bd",
+        "android_client_info": {
+          "package_name": "com.example.rideease"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDdfLn60TvvJ83BOoPryE9yyVvwl0BlhEk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
